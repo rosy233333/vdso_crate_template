@@ -17,6 +17,9 @@ use std::{
 pub mod build_config;
 pub use build_config::*;
 
+// VD-01 审核：符号导出与 API 生成使用同一份函数声明扫描。
+mod api_function;
+
 mod gen_api;
 use gen_api::gen_api;
 
@@ -257,14 +260,9 @@ fn exported_symbols(config: &BuildConfig) -> Vec<String> {
 
     let api_rs_path = Path::new(&config.src_dir).join("src").join("api.rs");
     if let Ok(api_source) = fs::read_to_string(&api_rs_path) {
-        let re = regex::Regex::new(
-            r#"(?s)#\[unsafe\(no_mangle\)\]\s*pub\s+extern\s+\"C\"\s+fn\s+([A-Za-z0-9_]+)\s*\("#,
-        )
-        .unwrap();
-
-        let mut api_symbols: Vec<String> = re
-            .captures_iter(&api_source)
-            .map(|capture| capture[1].to_string())
+        let mut api_symbols: Vec<String> = api_function::api_functions(&api_source)
+            .into_iter()
+            .map(|function| function.name)
             .collect();
         symbols.append(&mut api_symbols);
 

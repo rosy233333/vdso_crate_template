@@ -2,7 +2,10 @@ use std::{fs, path::Path};
 
 use xmas_elf::symbol_table::Entry;
 
-use crate::BuildConfig;
+use crate::{
+    api_function::{api_functions, ApiFunction},
+    BuildConfig,
+};
 
 /// 在输出路径中创建一个Rust项目“api”，用于：
 /// - 向调用者提供so文件和vvar数据结构的定义，用于调用者初始化vdso。
@@ -77,6 +80,8 @@ fn api_rs_content(config: &BuildConfig) -> String {
     // println!("api.rs path: {}", api_rs_path.display());
     let mut fns = vec![];
     if let Ok(mut vsched_api_file_content) = fs::read_to_string(&api_rs_path) {
+        // VD-01 审核：与版本脚本共用扫描，保留 unsafe 标记供函数表和 wrapper 使用。
+        fns.extend(api_functions(&vsched_api_file_content));
         vsched_api_file_content = vsched_api_file_content
             .split('\n')
             .filter(|s| !(*s).trim().starts_with("//"))
@@ -84,19 +89,6 @@ fn api_rs_content(config: &BuildConfig) -> String {
         vsched_api_file_content = vsched_api_file_content.split('\t').collect();
         vsched_api_file_content = vsched_api_file_content.split("    ").collect();
         // println!("vsched_api_file_content: {}", vsched_api_file_content);
-
-        let re = regex::Regex::new(
-            r#"#\[unsafe\(no_mangle\)\]pub extern \"C\" fn ([a-zA-Z0-9_]+)(\([a-zA-Z0-9_:]?[^\{]*\)[->]?[^\{]*) \{"#,
-        )
-        .unwrap();
-
-        for (_, [name, args]) in re
-            .captures_iter(&vsched_api_file_content)
-            .map(|c| c.extract())
-        {
-            println!("name: {}\nargs: {}", name, args);
-            fns.push((name.to_owned(), args.to_owned()));
-        }
 
         let re = regex::Regex::new(r#"extern \"C\" \{([^\{\}]+)\}"#).unwrap();
         for (_, [extern_fns]) in re
@@ -106,12 +98,23 @@ fn api_rs_content(config: &BuildConfig) -> String {
             let fns_re = regex::Regex::new(r#"fn ([a-zA-Z0-9_]+)\(\) -> !;"#).unwrap();
             for (_, [name]) in fns_re.captures_iter(&extern_fns).map(|c| c.extract()) {
                 println!("name: {}", name);
-                fns.push((name.to_owned(), "() -> !".into()));
+                fns.push(ApiFunction {
+                    name: name.to_owned(),
+                    args: "() -> !".into(),
+                    is_unsafe: false,
+                });
             }
         }
 
         if config.log {
-            fns.push(("init_log".into(), "(logger_fat_ptr: (usize, usize))".into()));
+            // `init_log` is implemented by vdso_helper inside the shared object.
+            // Keep its generated API C-ABI-only: Rust logger trait objects and
+            // `log::Record` are not stable across independently linked images.
+            fns.push(ApiFunction {
+                name: "init_log".into(),
+                args: "(callback: usize, max_level: usize)".into(),
+                is_unsafe: false,
+            });
         }
     }
 
@@ -165,8 +168,13 @@ fn api_rs_content(config: &BuildConfig) -> String {
     );
     // vdso_vtable 数据结构定义
     let mut vdso_vtable_struct_str = "pub struct VdsoVTable {\n".to_string();
-    for (name, args) in fns.iter() {
-        vdso_vtable_struct_str.push_str(&format!("    pub {}: Option<fn{}>,\n", name, args));
+    for function in fns.iter() {
+        // VD-02 审核：不能把 unsafe 接口通过安全函数指针再次暴露。
+        vdso_vtable_struct_str.push_str(&format!(
+            "    pub {}: Option<{}>,\n",
+            function.name,
+            function.pointer_type()
+        ));
     }
     for (name, fns_name) in traits.iter() {
         let init_fn_name = format!("init_vtable_{}", name);
@@ -178,16 +186,18 @@ fn api_rs_content(config: &BuildConfig) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        vdso_vtable_struct_str
-            .push_str(&format!("    pub {}: Option<fn{}>,\n", init_fn_name, args));
+        vdso_vtable_struct_str.push_str(&format!(
+            "    pub {}: Option<extern \"C\" fn{}>,\n",
+            init_fn_name, args
+        ));
     }
     vdso_vtable_struct_str.push_str("}\n");
 
     // 定义静态的 VDSO_VTABLE
     let mut static_vdso_vtable_str =
         "\npub static mut VDSO_VTABLE: VdsoVTable = VdsoVTable {\n".to_string();
-    for (name, _) in fns.iter() {
-        static_vdso_vtable_str.push_str(&format!("    {}: None,\n", name));
+    for function in fns.iter() {
+        static_vdso_vtable_str.push_str(&format!("    {}: None,\n", function.name));
     }
     for (name, _) in traits.iter() {
         let init_fn_name = format!("init_vtable_{}", name);
@@ -203,7 +213,9 @@ fn api_rs_content(config: &BuildConfig) -> String {
     };
     let mut fn_init_vdso_vtable_str = INIT_VDSO_VTABLE_STR.to_string();
 
-    for (name, args) in fns.iter() {
+    for function in fns.iter() {
+        let name = &function.name;
+        let pointer_type = function.pointer_type();
         let mut sym_value: usize = 0;
         for dynsym in dyn_sym_table {
             let sym_name = dynsym.get_name(&vdso_elf).unwrap();
@@ -219,11 +231,11 @@ fn api_rs_content(config: &BuildConfig) -> String {
     let fn_ptr = base + 0x{:x};
     #[cfg(feature = "log")]
     log::debug!("{}: 0x{{:x}}", fn_ptr);
-    let f: fn{} = unsafe {{ core::mem::transmute(fn_ptr) }};
+    let f: {} = unsafe {{ core::mem::transmute(fn_ptr) }};
     unsafe {{ VDSO_VTABLE.{}  = Some(f); }}
 
 "#,
-            name, sym_value, name, args, name
+            name, sym_value, name, pointer_type, name
         ));
     }
 
@@ -257,7 +269,7 @@ fn api_rs_content(config: &BuildConfig) -> String {
     let fn_ptr = base + 0x{:x};
     #[cfg(feature = "log")]
     log::debug!("{}: 0x{{:x}}", fn_ptr);
-    let f: fn{} = unsafe {{ core::mem::transmute(fn_ptr) }};
+    let f: extern "C" fn{} = unsafe {{ core::mem::transmute(fn_ptr) }};
     unsafe {{ VDSO_VTABLE.{}  = Some(f); }}
 
 "#,
@@ -265,8 +277,13 @@ fn api_rs_content(config: &BuildConfig) -> String {
         ));
     }
 
+    // `init_vdso_vtable` is the mandatory initialization entry point, while
+    // `load_and_init` is only a convenience wrapper. Install logging here so
+    // kernels that perform `map_so + init_vdso_vtable` manually still get the
+    // behavior promised by `config.log = true`.
     fn_init_vdso_vtable_str.push_str(
-        r#"}
+        r#"    init_vdso_log();
+}
     "#,
     );
 
@@ -312,28 +329,62 @@ fn api_rs_content(config: &BuildConfig) -> String {
 pub fn load_and_init(vspace: usize) {
     let vdso = crate::map_so(vspace);
     unsafe{ init_vdso_vtable(vdso as _) };
-    init_vdso_log();
 }
 "#,
     );
 
-    let init_vdso_log_body = if config.log {
-        r#"
-    let logger = log::logger();
-    let fat_ptr: (usize, usize) = unsafe { core::mem::transmute(logger) };
-    init_log(fat_ptr);
-"#
-    } else {
-        ""
-    };
+    let init_vdso_log_fn = if config.log {
+        String::from(
+            r#"
+/// Receives one fully formatted record from the vDSO through a C ABI.
+///
+/// This function is compiled into the host API crate, so the `log` macros below
+/// use the host's logger. Only scalar values and byte slices cross the shared-
+/// object boundary; no Rust trait object or `log::Record` is shared.
+unsafe extern "C" fn vdso_log_callback(
+    level: usize,
+    target_ptr: *const u8,
+    target_len: usize,
+    message_ptr: *const u8,
+    message_len: usize,
+) {
+    let target_bytes = unsafe { core::slice::from_raw_parts(target_ptr, target_len) };
+    let message_bytes = unsafe { core::slice::from_raw_parts(message_ptr, message_len) };
+    let target = core::str::from_utf8(target_bytes).unwrap_or("vdso");
+    let message = core::str::from_utf8(message_bytes).unwrap_or("<invalid UTF-8 vDSO log>");
 
-    let init_vdso_log_fn = format!(
-        r#"
-fn init_vdso_log() {{{}}}
+    match level {
+        1 => log::error!(target: target, "{message}"),
+        2 => log::warn!(target: target, "{message}"),
+        3 => log::info!(target: target, "{message}"),
+        4 => log::debug!(target: target, "{message}"),
+        5 => log::trace!(target: target, "{message}"),
+        _ => log::error!(target: "vdso", "invalid vDSO log level {level}: {message}"),
+    }
+}
 
-"#,
-        init_vdso_log_body
+fn vdso_max_log_level() -> usize {
+    match log::max_level() {
+        log::LevelFilter::Off => 0,
+        log::LevelFilter::Error => 1,
+        log::LevelFilter::Warn => 2,
+        log::LevelFilter::Info => 3,
+        log::LevelFilter::Debug => 4,
+        log::LevelFilter::Trace => 5,
+    }
+}
+
+fn init_vdso_log() {
+    init_log(
+        vdso_log_callback as *const () as usize,
+        vdso_max_log_level(),
     );
+}
+"#,
+        )
+    } else {
+        String::from("\nfn init_vdso_log() {}\n")
+    };
 
     fn_init_vdso_vtable_str.push_str(&init_vdso_log_fn);
 
@@ -341,7 +392,8 @@ fn init_vdso_log() {{{}}}
     let mut apis = vec![];
 
     // api部分
-    for (name, args) in fns.iter() {
+    for function in fns.iter() {
+        let args = &function.args;
         let re = regex::Regex::new(r#"\(([a-zA-Z0-9_:]?.*)\)"#).unwrap();
         let mut fn_args = String::new();
         for (_, [ident_ty]) in re.captures_iter(args).map(|c| c.extract()) {
@@ -368,23 +420,8 @@ fn init_vdso_log() {{{}}}
             // println!("{:?}", fn_args);
         }
 
-        apis.push(format!(
-            r#"
-pub fn {}{} {{
-    if let Some(f) = unsafe {{ VDSO_VTABLE.{} }} {{
-        #[cfg(feature = "log")]
-        log::debug!("Calling {} at 0x{{:x}}.", f as *const () as usize);
-        let res = f({});
-        #[cfg(feature = "log")]
-        log::debug!("Returned from {}.");
-        res
-    }} else {{
-        panic!("{} is not initialized")
-    }}
-}}
-"#,
-            name, args, name, name, fn_args, name, name
-        ));
+        // VD-02 审核：wrapper 保留原声明的 unsafe，调用处显式标明安全责任。
+        apis.push(function.wrapper(&fn_args));
     }
 
     // trait的初始化api部分
@@ -972,6 +1009,16 @@ pub fn map_so(vspace: usize) -> *mut u8 {
         assert!(segment.vaddr.as_usize() & (PAGES_SIZE - 1) == 0);
         let size = (segment.size + PAGES_SIZE - 1) & (!(PAGES_SIZE - 1));
         let vaddr = segment.vaddr.as_mut_ptr();
+        // 只读段不一定能在不同加载基址之间共享：例如 Rust vtable 和格式化
+        // 元数据通常位于 .rodata，却含有 R_*_RELATIVE 指针。若内核映射与
+        // 用户映射共享这种物理页，按用户基址二次重定位会覆盖内核中的指针。
+        // 因此“私有”必须同时包含可写段和含重定位目标的只读段。
+        let needs_relocation = relocate_pairs.iter().any(|relocate_pair| {
+            let relo_dst: usize = relocate_pair.dst.into();
+            segment.vaddr.as_usize() <= relo_dst
+                && relo_dst < segment.vaddr.as_usize() + size
+        });
+        let private = segment.flags.contains(MappingFlags::WRITE) || needs_relocation;
         let (ppage, ppage_store) = if !KERNEL_VDSO_REGIONS.is_inited() {
             // 首次调用，分配物理页并加载vDSO
             let ppage = call_interface!(MemIf::ppage_alloc(size));
@@ -979,13 +1026,14 @@ pub fn map_so(vspace: usize) -> *mut u8 {
             (ppage, ppage_clone)
         } else {
             // 后续调用
-            if !segment.flags.contains(MappingFlags::WRITE) {
-                // 代码段/只读数据段，使用已加载的vDSO
+            if !private {
+                // 无重定位的代码段/只读数据段可以复用已加载的vDSO物理页。
                 let origin_ppage = KERNEL_VDSO_REGIONS.get().unwrap()[index].1;
                 let ppage = call_interface!(MemIf::ppage_clone(origin_ppage));
                 (ppage, ppage)
             } else {
-                // 读写数据段，重新分配物理页，且后续需要加载和重定位
+                // 可写段或含重定位目标的只读段必须使用私有物理页，随后按
+                // 当前地址空间中的vDSO基址重新加载和重定位。
                 let ppage = call_interface!(MemIf::ppage_alloc(size));
                 (ppage, ppage)
             }
@@ -999,7 +1047,9 @@ pub fn map_so(vspace: usize) -> *mut u8 {
         };
         // 首先需以WRITE和!USER权限映射，以便加载和重定位；加载和重定位完成后再设置为最终权限。
         let flags_with_write = flags | MappingFlags::WRITE & !MappingFlags::USER;
-        let shared = !segment.flags.contains(MappingFlags::WRITE);
+        // 与上面的物理页分配、下面的加载/重定位使用完全相同的判据，避免
+        // “页面被标记为共享，但又在后续映射中被重写”的不一致。
+        let shared = !private;
         #[cfg(feature = "log")]
         log::info!(
             "map: vspace: 0x{:016x}, vaddr: 0x{:016x}, ppage_struct_ptr: 0x{:016x}, size: 0x{:x} {:?}, shared: {}",
@@ -1011,9 +1061,9 @@ pub fn map_so(vspace: usize) -> *mut u8 {
             shared,
         );
         call_interface!(MemIf::map(vspace, vaddr, ppage, size, flags_with_write, shared));
-        if !KERNEL_VDSO_REGIONS.is_inited() || !segment.flags.contains(MappingFlags::EXECUTE) {
-            // “首次调用”或“后续调用的数据段”，加载和重定位vDSO
-            // 因为在“后续调用的数据段”情况下，虚拟地址不一定能直接访问，因此需要转化。
+        if !KERNEL_VDSO_REGIONS.is_inited() || private {
+            // 首次调用需加载所有段；后续调用只加载私有段。私有段在目标
+            // 地址空间中的虚拟地址不一定能直接访问，因此需转换到内核地址。
             if let Some(data) = segment.data {
                 assert!(data.len() <= size);
                 let src = data.as_ptr();
@@ -1055,7 +1105,8 @@ pub fn map_so(vspace: usize) -> *mut u8 {
                 }
             }
         } else {
-            // 后续调用的代码段，确认代码段没有重定位
+            // 后续调用的共享段按定义不应含重定位；保留断言防止分类逻辑
+            // 或ELF解析行为将来发生变化后静默破坏共享页。
             for relocate_pair in &relocate_pairs {
                 let relo_dst: usize = relocate_pair.dst.into();
                 if vaddr as usize <= relo_dst && relo_dst < vaddr as usize + size {
