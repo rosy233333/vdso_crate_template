@@ -29,9 +29,11 @@ pub struct BuildConfig {
     pub page_size: usize,
     /// 编译时启用的feature
     pub features: Vec<String>,
-    /// 是否启用vdso内部的log。
+    /// 是否启用vDSO内部的log。
     ///
-    /// log等级不在此处指定，而由主编译单元控制。
+    /// 启用后，生成器会自动通过C ABI字节回调连接vDSO与主编译单元的
+    /// `log` facade；vDSO源码只需正常使用`vdso_helper::log`，不需要自行
+    /// 定义logger或初始化函数。log等级由主编译单元控制。
     pub log: bool,
 }
 
