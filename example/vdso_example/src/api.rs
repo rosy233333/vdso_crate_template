@@ -87,7 +87,8 @@ pub extern "C" fn test_yield_poll(fut: *mut TestYieldFuture, _cx: &mut Context<'
 
 async_api!(test_yield, TestYieldFuture, test_yield_poll);
 
-pub fn test_default_in_place() {
+#[unsafe(no_mangle)]
+pub extern "C" fn test_default_in_place() {
     let ptr = get_vvar_data!(example_default_in_place)
         .0
         .load(Ordering::Acquire);

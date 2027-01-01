@@ -41,7 +41,11 @@ vvar_data! {
     example_default_in_place: SelfRef,
 }
 
-/// 指向自己的指针，测试原地初始化
+/// 指向自己的指针，测试原地初始化。
+///
+/// 真实的 VVAR 中不能这样创建自引用指针：VVAR 在不同地址空间中会被映射到
+/// 不同的虚拟地址，原地初始化时写入的地址只在首次映射的地址空间中有效。
+/// 这里仅用于验证原地初始化功能，因此允许这样操作。
 pub struct SelfRef(AtomicPtr<()>);
 
 unsafe impl DefaultInPlace for SelfRef {

@@ -134,3 +134,4 @@ pub extern "C" fn 函数名(参数) -> 返回值 {
 | 含重定位目标的只读段使用私有物理页 | 修复按不同基址加载时，二次重定位覆盖共享只读页中绝对地址的问题 | 以整段私有化换取正确性；映射仍须 OS 联调 |
 | wrapper 对 Git helper 添加本地 source patch | 开发配置，确保本地日志 ABI 与实际链接 helper 一致；不是通用上游 bug 修复 | 假定 build_vdso 旁有 vdso_helper，且仅覆盖指定 Git URL；发布前应改为明确的配套依赖策略 |
 | VD-01/02：共用导出扫描，保留 unsafe 和 C ABI | 本次修复合法 unsafe C 函数漏导出、调用类型丢失的问题 | 3 项主机单元测试；vsched2 四核 RISC-V 动态导出和生成 API 编译通过，不代表真实映射/调用已验证 |
+| vvar 字段支持原地初始化（`DefaultInPlace` trait 与派生宏） | 新增功能：空间过大或含自引用的字段可直接在 vvar 中构造，避免在栈上生成默认值后整体拷贝；实现了 `Default` 的类型自动获得通用实现，兼容原有字段 | 字段需实现 `DefaultInPlace`；派生宏仅支持 struct；自引用指针只在首次映射的地址空间有效，示例 `SelfRef` 仅用于验证原地初始化；访问共享数据的接口必须通过 vDSO 加载的 so 调用 |
