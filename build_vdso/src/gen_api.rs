@@ -615,7 +615,7 @@ use core::str::from_utf8;
 use crate_interface::{{call_interface, def_interface}};
 use include_bytes_aligned::include_bytes_aligned;
 pub use page_table_entry::MappingFlags;
-use {}::VvarData;
+use {}::{{VvarData, DefaultInPlace}};
 use xmas_elf::program::SegmentData;
 use alloc::vec::Vec;
 use core::sync::atomic::{{AtomicPtr, Ordering}};
@@ -976,7 +976,7 @@ pub fn map_so(vspace: usize) -> *mut u8 {
     // 初始化vvar，只在首次调用时写入数据，后续调用时内核加载的vVAR页面已经包含了正确的数据。
     // 只在首次调用时，存储region信息
     if !KERNEL_VDSO_REGIONS.is_inited() {
-        unsafe { (vaddr as *mut VvarData).write(VvarData::default()) };
+        unsafe { VvarData::default_in_place(vaddr as *mut VvarData); }
         regions.push((vaddr as usize, ppage_store, VVAR_SIZE, flags));
     }
 

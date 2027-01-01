@@ -15,6 +15,7 @@ pub mod vvar_data;
 
 pub use lazyinit;
 pub use paste;
+pub use vvar_data::DefaultInPlace;
 
 #[cfg(feature = "log")]
 pub use log;

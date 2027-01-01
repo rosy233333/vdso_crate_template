@@ -1,0 +1,300 @@
+#![feature(prelude_import)]
+//! vDSO共享库。
+//!
+//! 需要编译为so文件中的功能代码，参考该库的写法。
+//!
+//! 其与编写一般的库代码十分相似，除了以下这些不同：
+//!
+//! ## 共享数据与私有数据
+//!
+//! 该库的静态变量分为共享数据和私有数据两类。前者会在不同的地址空间中共享，后者只在该地址空间中使用，不同地址空间持有不同的拷贝。
+//!
+//! 使用`vdso_helper`库中的`vvar_data!`宏声明的全局变量即为共享数据。
+//!
+//! 共享数据声明后，可使用`get_vvar_data!`宏获取其引用。
+//!
+//! ## API
+//!
+//! 为了让项目的`build_vdso`库自动完成该库的构建，因此本库内的API需要遵从以下约定：
+//!
+//! 1. 所有的API均放置在本模块的`api`子模块中。
+//! 2. 目前，API仅支持函数形式。并且函数需要声明为`#[unsafe(no_mangle)]`和`pub extern "C"`。
+//! 3. 函数的参数和返回值用到的自定义数据结构，均需要声明为`pub`和`#[repr(C)]`（例如此处的`ArgumentExample`）。
+//! 4. 该库导出的所有函数和数据结构均需要导出在根模块中。
+//!     （例如，导出子模块中的`pub`符号时，需要使用`pub use submod::*;`，而非`pub use submod;`）
+//!
+#![no_std]
+extern crate core;
+#[prelude_import]
+use core::prelude::rust_2021::*;
+mod api {
+    use core::sync::atomic::Ordering;
+    pub use core::task::{Poll, Context};
+    use core::mem::MaybeUninit;
+    use vdso_helper::{async_api, get_vvar_data, log};
+    use crate::{interface, ArgumentExample, PRIVATE_DATA_EXAMPLE};
+    #[unsafe(no_mangle)]
+    pub extern "C" fn get_shared() -> ArgumentExample {
+        ArgumentExample {
+            i: {
+                let vvar_size = (core::mem::size_of::<crate::VvarData>() + (0x1000 - 1))
+                    & !(0x1000 - 1);
+                let data_base = ::vdso_helper::vvar_data::get_code_base(0x1000)
+                    - vvar_size;
+                let vvar_data_ref = unsafe { &*(data_base as *const crate::VvarData) };
+                &(vvar_data_ref.example)
+            }
+                .load(Ordering::Acquire),
+        }
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn set_shared(i: usize) {
+        {
+            let vvar_size = (core::mem::size_of::<crate::VvarData>() + (0x1000 - 1))
+                & !(0x1000 - 1);
+            let data_base = ::vdso_helper::vvar_data::get_code_base(0x1000) - vvar_size;
+            let vvar_data_ref = unsafe { &*(data_base as *const crate::VvarData) };
+            &(vvar_data_ref.example)
+        }
+            .store(i, Ordering::Release);
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn get_private() -> ArgumentExample {
+        ArgumentExample {
+            i: PRIVATE_DATA_EXAMPLE.load(Ordering::Acquire),
+        }
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn set_private(i: usize) {
+        PRIVATE_DATA_EXAMPLE.store(i, Ordering::Release);
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn test_args(
+        a: Option<usize>,
+        b: Result<usize, ()>,
+        c: (usize, usize),
+    ) -> (Option<usize>, Result<usize, ()>, (usize, usize)) {
+        (a.map(|i| i + 1), b.map(|i| i + 1), (c.0 + 1, c.1 + 1))
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn test_call(ptr: *mut ()) {
+        interface::test_call(ptr);
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn test_log() {
+        {
+            {
+                let lvl = ::log::Level::Error;
+                if lvl <= ::log::STATIC_MAX_LEVEL && lvl <= ::log::max_level() {
+                    ::log::__private_api::log(
+                        { ::log::__private_api::GlobalLogger },
+                        format_args!("Hello, this is a log within the vDSO!"),
+                        lvl,
+                        &(
+                            "vdso_example::api",
+                            "vdso_example::api",
+                            ::log::__private_api::loc(),
+                        ),
+                        (),
+                    );
+                }
+            }
+        };
+        {
+            {
+                let lvl = ::log::Level::Warn;
+                if lvl <= ::log::STATIC_MAX_LEVEL && lvl <= ::log::max_level() {
+                    ::log::__private_api::log(
+                        { ::log::__private_api::GlobalLogger },
+                        format_args!("Hello, this is a log within the vDSO!"),
+                        lvl,
+                        &(
+                            "vdso_example::api",
+                            "vdso_example::api",
+                            ::log::__private_api::loc(),
+                        ),
+                        (),
+                    );
+                }
+            }
+        };
+        {
+            {
+                let lvl = ::log::Level::Info;
+                if lvl <= ::log::STATIC_MAX_LEVEL && lvl <= ::log::max_level() {
+                    ::log::__private_api::log(
+                        { ::log::__private_api::GlobalLogger },
+                        format_args!("Hello, this is a log within the vDSO!"),
+                        lvl,
+                        &(
+                            "vdso_example::api",
+                            "vdso_example::api",
+                            ::log::__private_api::loc(),
+                        ),
+                        (),
+                    );
+                }
+            }
+        };
+        {
+            {
+                let lvl = ::log::Level::Debug;
+                if lvl <= ::log::STATIC_MAX_LEVEL && lvl <= ::log::max_level() {
+                    ::log::__private_api::log(
+                        { ::log::__private_api::GlobalLogger },
+                        format_args!("Hello, this is a log within the vDSO!"),
+                        lvl,
+                        &(
+                            "vdso_example::api",
+                            "vdso_example::api",
+                            ::log::__private_api::loc(),
+                        ),
+                        (),
+                    );
+                }
+            }
+        };
+        {
+            {
+                let lvl = ::log::Level::Trace;
+                if lvl <= ::log::STATIC_MAX_LEVEL && lvl <= ::log::max_level() {
+                    ::log::__private_api::log(
+                        { ::log::__private_api::GlobalLogger },
+                        format_args!("Hello, this is a log within the vDSO!"),
+                        lvl,
+                        &(
+                            "vdso_example::api",
+                            "vdso_example::api",
+                            ::log::__private_api::loc(),
+                        ),
+                        (),
+                    );
+                }
+            }
+        };
+    }
+    #[repr(C)]
+    pub struct TestYieldFuture {
+        arg: usize,
+        yielded: bool,
+    }
+    impl TestYieldFuture {
+        pub fn new(arg: usize) -> Self {
+            Self { arg, yielded: false }
+        }
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn test_yield_poll(
+        fut: *mut TestYieldFuture,
+        _cx: &mut Context<'_>,
+    ) -> Poll<()> {
+        if unsafe { (*fut).yielded } {
+            Poll::Ready(())
+        } else {
+            unsafe { (*fut).yielded = true };
+            Poll::Pending
+        }
+    }
+}
+mod interface {
+    pub trait TestIf {
+        fn test_fn1(&self, arg: usize) -> usize;
+        fn test_fn2(&mut self, arg: usize) -> usize;
+        fn test_fn3(arg: usize);
+    }
+    #[allow(missing_docs)]
+    pub(crate) static TestIf_TABLE: ::vdso_helper::lazyinit::LazyInit<
+        [usize; (1 + (1 + (1 + 0)))],
+    > = ::vdso_helper::lazyinit::LazyInit::new();
+    #[repr(usize)]
+    #[allow(missing_docs)]
+    pub(crate) enum TestIf_FnIndex {
+        test_fn1,
+        test_fn2,
+        test_fn3,
+    }
+    #[unsafe(no_mangle)]
+    #[allow(missing_docs)]
+    pub extern "C" fn init_vtable_TestIf(
+        test_fn1: usize,
+        test_fn2: usize,
+        test_fn3: usize,
+    ) {
+        TestIf_TABLE.init_once([test_fn1, test_fn2, test_fn3]);
+    }
+    #[allow(missing_docs)]
+    pub(crate) struct TestIfVirtImpl;
+    #[automatically_derived]
+    #[allow(missing_docs)]
+    impl ::core::fmt::Debug for TestIfVirtImpl {
+        #[inline]
+        fn fmt(&self, f: &mut ::core::fmt::Formatter) -> ::core::fmt::Result {
+            ::core::fmt::Formatter::write_str(f, "TestIfVirtImpl")
+        }
+    }
+    #[allow(missing_docs)]
+    impl TestIfVirtImpl {
+        pub unsafe fn from_ptr(ptr: *const ()) -> &'static Self {
+            unsafe { &*(ptr as *const Self) }
+        }
+        pub unsafe fn from_mut(ptr: *mut ()) -> &'static mut Self {
+            unsafe { &mut *(ptr as *mut Self) }
+        }
+        pub fn to_ptr(&'static self) -> *const () {
+            self as *const Self as _
+        }
+        pub fn to_mut(&'static mut self) -> *mut () {
+            self as *mut Self as _
+        }
+    }
+    #[allow(missing_docs)]
+    impl TestIf for TestIfVirtImpl {
+        fn test_fn1(&self, arg: usize) -> usize {
+            let f: fn(&Self, usize) -> usize = unsafe {
+                core::mem::transmute(TestIf_TABLE[TestIf_FnIndex::test_fn1 as usize])
+            };
+            f(self, arg)
+        }
+        fn test_fn2(&mut self, arg: usize) -> usize {
+            let f: fn(&mut Self, usize) -> usize = unsafe {
+                core::mem::transmute(TestIf_TABLE[TestIf_FnIndex::test_fn2 as usize])
+            };
+            f(self, arg)
+        }
+        fn test_fn3(arg: usize) {
+            let f: fn(usize) = unsafe {
+                core::mem::transmute(TestIf_TABLE[TestIf_FnIndex::test_fn3 as usize])
+            };
+            f(arg)
+        }
+    }
+    pub fn test_call(ptr: *mut ()) {
+        let virt = unsafe { TestIfVirtImpl::from_mut(ptr) };
+        virt.test_fn1(1);
+        virt.test_fn2(2);
+        TestIfVirtImpl::test_fn3(3);
+    }
+}
+use core::sync::atomic::AtomicUsize;
+use vdso_helper::vvar_data;
+pub use api::*;
+pub use interface::*;
+#[allow(missing_docs)]
+#[repr(C)]
+pub struct VvarData {
+    pub example: AtomicUsize,
+}
+unsafe impl vdso_helper::DefaultInPlace for VvarData {
+    unsafe fn default_in_place(ptr: *mut Self) {
+        <AtomicUsize as ::vdso_helper::DefaultInPlace>::default_in_place(
+            &raw mut (*ptr).example,
+        );
+    }
+}
+trait VvarDataRequirements: ::vdso_helper::DefaultInPlace + Sync {}
+impl VvarDataRequirements for VvarData {}
+static PRIVATE_DATA_EXAMPLE: AtomicUsize = AtomicUsize::new(0);
+#[repr(C)]
+pub struct ArgumentExample {
+    pub i: usize,
+}

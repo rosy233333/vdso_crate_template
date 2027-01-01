@@ -27,14 +27,27 @@
 mod api;
 mod interface;
 
-use core::sync::atomic::AtomicUsize;
+use core::{
+    pin::Pin,
+    sync::atomic::{AtomicPtr, AtomicUsize, Ordering},
+};
 use vdso_helper::vvar_data;
 
 pub use api::*;
 pub use interface::*;
 
 vvar_data! {
-    example: AtomicUsize
+    example: AtomicUsize,
+    example_default_in_place: SelfRef,
+}
+
+/// 指向自己的指针，测试原地初始化
+pub struct SelfRef(AtomicPtr<()>);
+
+unsafe impl DefaultInPlace for SelfRef {
+    unsafe fn default_in_place(ptr: *mut Self) {
+        (unsafe { &mut *ptr }.0).store(ptr as *mut (), Ordering::Release);
+    }
 }
 
 static PRIVATE_DATA_EXAMPLE: AtomicUsize = AtomicUsize::new(0);

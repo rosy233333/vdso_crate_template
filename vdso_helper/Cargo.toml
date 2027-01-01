@@ -14,6 +14,7 @@ hal = { git = "https://github.com/rosy233333/vsched_hal.git", package = "vsched_
 lazyinit = "0.2"
 paste = "1.0"
 log = { version = "0.4", optional = true }
+default-in-place-derive = { path = "derive" }
 
 [features]
 log = ["dep:log"]

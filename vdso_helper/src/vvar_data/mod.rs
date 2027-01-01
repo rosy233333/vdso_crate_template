@@ -15,19 +15,25 @@
 //! - [`vvar_data!`](`crate::vvar_data!`)
 //! - [`get_vvar_data!`](`crate::get_vvar_data!`)
 
+mod default_in_place;
+pub use default_in_place::DefaultInPlace;
+
 /// 声明共享数据结构。
 ///
 /// 使用方式：
 ///
 /// - 类似于struct的定义，在大括号中声明每一项的名称和类型。
-///     - 每一项的类型都需要实现`Default`和`Sync` trait。
+///     - 每一项的类型都需要实现`DefaultInPlace`和`Sync` trait。
+///         - 其中，`DefaultInPlace`是`一个用于支持原地初始化的trait。对于空间较小且无自引用的字段而言，
+///           可以直接实现`Default` trait进行需要栈拷贝的初始化，`DefaultInPlace` trait会自动实现。
+///           对于空间较大（栈拷贝可能爆栈）或有自引用的字段而言，则需要专门实现`DefaultInPlace` trait以进行原地初始化。
 /// - 需要在crate的根模块下使用该宏。
 /// - 在项目各处通过[`get_vvar_data!`](`crate::get_vvar_data!`)获取共享数据结构的引用。
 #[macro_export]
 macro_rules! vvar_data {
     ($($(#[doc = $doc:literal])* $i:ident: $t:ty),* $(,)?) => {
         #[allow(missing_docs)]
-        #[derive(Default)]
+        #[derive($crate::DefaultInPlace)]
         #[repr(C)]
         pub struct VvarData {
             $(
@@ -36,8 +42,10 @@ macro_rules! vvar_data {
             ),*
         }
 
-        trait VvarDataRequirements: Default + Sync {}
+        trait VvarDataRequirements: $crate::DefaultInPlace + Sync {}
         impl VvarDataRequirements for VvarData {}
+
+        pub use $crate::DefaultInPlace;
     };
 }
 
@@ -69,7 +77,7 @@ macro_rules! get_vvar_data {
 /// 此处的pub仅用于在动态符号表中得到该函数的地址以便检查
 ///
 /// 该函数不应被用户直接调用
-/// 
+///
 /// [`get_code_base`] 会从当前代码所在页开始，向前扫描 ELF 头，
 /// 从而定位 vDSO 的真实映射基址。
 #[inline(never)]

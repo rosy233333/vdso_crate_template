@@ -1,8 +1,8 @@
+use core::mem::MaybeUninit;
 use core::sync::atomic::Ordering;
-pub use core::task::{Poll, Context};
-use core::{mem::MaybeUninit};
+pub use core::task::{Context, Poll};
 
-use vdso_helper::{async_api, get_vvar_data, log};
+use vdso_helper::{async_api, get_vvar_data, log, vvar_data};
 
 use crate::{interface, ArgumentExample, PRIVATE_DATA_EXAMPLE};
 
@@ -86,6 +86,14 @@ pub extern "C" fn test_yield_poll(fut: *mut TestYieldFuture, _cx: &mut Context<'
 }
 
 async_api!(test_yield, TestYieldFuture, test_yield_poll);
+
+pub fn test_default_in_place() {
+    let ptr = get_vvar_data!(example_default_in_place)
+        .0
+        .load(Ordering::Acquire);
+    log::info!("ptr: {:#18x}", ptr as usize);
+    // assert_eq!(ptr, unsafe { *(ptr as *mut *mut ()) });
+}
 
 // ---build_vdso的异步api部分需要生成的内容---
 

@@ -5,6 +5,7 @@ members = [
     "example/user_test",
     "example/vdso_example",
     "vdso_helper",
+    "vdso_helper/derive",
 ]
 exclude = ["output/libvdso", "output/vdso_wrapper"]
 

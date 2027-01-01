@@ -190,5 +190,6 @@ fn main() {
     let ptr = &mut test_impl as *mut TestImpl as *mut ();
     test_call(ptr);
     test_log();
+    test_default_in_place();
     println!("Test passed!");
 }
